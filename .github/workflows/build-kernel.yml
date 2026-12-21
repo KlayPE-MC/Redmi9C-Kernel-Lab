@@ -47,6 +47,13 @@ jobs:
           git -C kernel diff "$NIIGO_SHA"..HEAD --check
           git -C kernel diff "$NIIGO_SHA"..HEAD > dist/r1-source.patch
 
+      - name: Restore compiler cache
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: toolchains
+          key: angelica-aosp-r383902-mainline11-r16-binutils-v1
+
       - name: Fetch Android R compiler and cross binutils
         shell: bash
         run: |
@@ -56,19 +63,32 @@ jobs:
           fetch() {
             local name=$1 url=$2
             mkdir -p "$root/$name"
-            curl --fail --location --retry 4 --retry-all-errors "$url" -o "$root/$name.tar.gz"
+            curl --silent --show-error --fail --location --retry 4 --retry-all-errors "$url" -o "$root/$name.tar.gz"
             tar --no-same-owner -xzf "$root/$name.tar.gz" -C "$root/$name"
             rm -f "$root/$name.tar.gz"
           }
-          fetch clang "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/3857008389202edac32d57008bb8c99d2c957f9d/clang-r383902.tar.gz"
-          fetch gcc64 "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/+archive/refs/tags/${AOSP_TAG}.tar.gz"
-          fetch gcc32 "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/+archive/refs/tags/${AOSP_TAG}.tar.gz"
+          if [[ '${{ steps.toolchain-cache.outputs.cache-hit }}' != 'true' ]]; then
+            fetch clang "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/3857008389202edac32d57008bb8c99d2c957f9d/clang-r383902.tar.gz"
+            fetch gcc64 "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/+archive/refs/tags/${AOSP_TAG}.tar.gz"
+            fetch gcc32 "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/+archive/refs/tags/${AOSP_TAG}.tar.gz"
+          fi
           for path in "$root/clang/bin" "$root/gcc64/bin" "$root/gcc32/bin"; do echo "$path" >> "$GITHUB_PATH"; done
           echo "LD_LIBRARY_PATH=$root/clang/lib64" >> "$GITHUB_ENV"
           LD_LIBRARY_PATH="$root/clang/lib64" "$root/clang/bin/clang" --version | tee dist/toolchain.txt
           test -x "$root/clang/bin/ld.lld"
-          test -x "$root/gcc64/bin/aarch64-linux-android-gcc"
-          test -x "$root/gcc32/bin/arm-linux-androideabi-gcc"
+          # Android 11 ships cross binutils here, not the GCC C compiler.
+          # All target C and vdso32 C compilation uses the pinned clang.
+          for bin in as ld elfedit objcopy; do
+            test -x "$root/gcc64/bin/aarch64-linux-android-$bin" || { echo "Missing aarch64 $bin"; exit 1; }
+            test -x "$root/gcc32/bin/arm-linux-androideabi-$bin" || { echo "Missing arm32 $bin"; exit 1; }
+          done
+
+      - name: Save compiler cache for build retries
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: toolchains
+          key: angelica-aosp-r383902-mainline11-r16-binutils-v1
 
       - name: Configure and build optimized kernel
         shell: bash
