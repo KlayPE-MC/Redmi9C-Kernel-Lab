@@ -1,0 +1,113 @@
+name: Build Angelica R1
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-kernel.yml'
+      - 'scripts/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: angelica-kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NIIGO_SHA: 52de439978b96dbbd4e7b7d97ad9aef0c1822918
+  AOSP_TAG: android-mainline-11.0.0_r16
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bc bison flex libssl-dev libelf-dev libncurses-dev libtinfo5 device-tree-compiler cpio lz4 zstd zip python-is-python3 build-essential rsync xz-utils
+          df -h .
+
+      - name: Fetch pinned Niigo source
+        run: |
+          git init kernel
+          git -C kernel remote add origin https://github.com/jonjeexe/niigo_kernel_xiaomi_blossom.git
+          git -C kernel fetch --depth=1 origin "$NIIGO_SHA"
+          git -C kernel checkout --detach FETCH_HEAD
+          test "$(git -C kernel rev-parse HEAD)" = "$NIIGO_SHA"
+          git -C kernel config user.name 'Redmi9C Kernel Lab'
+          git -C kernel config user.email 'kernel-lab@users.noreply.github.com'
+          python3 scripts/apply_r1.py kernel
+          mkdir -p dist
+          git -C kernel log -6 --oneline | tee dist/source-commits.txt
+          git -C kernel diff "$NIIGO_SHA"..HEAD --check
+          git -C kernel diff "$NIIGO_SHA"..HEAD > dist/r1-source.patch
+
+      - name: Fetch Android R compiler and cross binutils
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE/toolchains"
+          mkdir -p "$root"
+          fetch() {
+            local name=$1 url=$2
+            mkdir -p "$root/$name"
+            curl --fail --location --retry 4 --retry-all-errors "$url" -o "$root/$name.tar.gz"
+            tar --no-same-owner -xzf "$root/$name.tar.gz" -C "$root/$name"
+            rm -f "$root/$name.tar.gz"
+          }
+          fetch clang "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/3857008389202edac32d57008bb8c99d2c957f9d/clang-r383902.tar.gz"
+          fetch gcc64 "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/+archive/refs/tags/${AOSP_TAG}.tar.gz"
+          fetch gcc32 "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/arm/arm-linux-androideabi-4.9/+archive/refs/tags/${AOSP_TAG}.tar.gz"
+          for path in "$root/clang/bin" "$root/gcc64/bin" "$root/gcc32/bin"; do echo "$path" >> "$GITHUB_PATH"; done
+          echo "LD_LIBRARY_PATH=$root/clang/lib64" >> "$GITHUB_ENV"
+          LD_LIBRARY_PATH="$root/clang/lib64" "$root/clang/bin/clang" --version | tee dist/toolchain.txt
+          test -x "$root/clang/bin/ld.lld"
+          test -x "$root/gcc64/bin/aarch64-linux-android-gcc"
+          test -x "$root/gcc32/bin/arm-linux-androideabi-gcc"
+
+      - name: Configure and build optimized kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd kernel
+          flags=(O=out ARCH=arm64 SUBARCH=arm64 CC=clang LD=ld.lld NM=llvm-nm OBJCOPY=llvm-objcopy AR=llvm-ar STRIP=llvm-strip CROSS_COMPILE=aarch64-linux-android- CROSS_COMPILE_ARM32=arm-linux-androideabi- CROSS_COMPILE_COMPAT=arm-linux-androideabi- CLANG_TRIPLE=aarch64-linux-gnu-)
+          export KBUILD_BUILD_USER=KlayPE KBUILD_BUILD_HOST=GitHubActions
+          make "${flags[@]}" blossom_defconfig 2>&1 | tee ../dist/configure.log
+          cp out/.config ../dist/kernel.config
+          for symbol in CONFIG_MEMCG CONFIG_MEMCG_SWAP CONFIG_PSI CONFIG_LRU_GEN CONFIG_LRU_GEN_ENABLED CONFIG_VM_EVENT_COUNTERS CONFIG_ZRAM CONFIG_CRYPTO_LZ4 CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_MQ_IOSCHED_DEADLINE CONFIG_SECURITY_SELINUX; do
+            grep -qx "$symbol=y" out/.config || { echo "Missing required $symbol"; exit 1; }
+          done
+          if grep -Eq '^CONFIG_(KSU|KERNELSU|SUKISU|BAKASU)=y' out/.config; then
+            echo 'Unexpected in-kernel root implementation; Magisk-only project'; exit 1
+          fi
+          make -j"$(nproc)" "${flags[@]}" Image.gz dtbs 2>&1 | tee ../dist/build.log
+          if grep -qx 'CONFIG_MODULES=y' out/.config; then
+            make -j"$(nproc)" "${flags[@]}" modules 2>&1 | tee ../dist/modules.log
+            make "${flags[@]}" INSTALL_MOD_PATH="$GITHUB_WORKSPACE/dist/module-tree" modules_install
+          fi
+          test -s out/arch/arm64/boot/Image.gz
+          gzip -t out/arch/arm64/boot/Image.gz
+          readelf -h out/vmlinux | grep -F 'AArch64'
+          cp out/arch/arm64/boot/Image.gz ../dist/Image.gz
+          # DTB/DTBO are diagnostic artifacts, not an instruction to flash them.
+          find out/arch/arm64/boot -type f \( -name 'mt6765.dtb' -o -name 'dtbo.img' -o -name 'Image.gz-dtb' \) -print -exec cp {} ../dist/ \;
+          test -s out/System.map && cp out/System.map ../dist/
+          test ! -s out/Module.symvers || cp out/Module.symvers ../dist/
+          make -s "${flags[@]}" kernelrelease | tee ../dist/kernel-release.txt
+          cd ../dist
+          sha256sum Image.gz > SHA256SUMS
+          ls -lh
+
+      - name: Upload kernel and audit artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: angelica-perf-r1-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: warn
+          retention-days: 14
