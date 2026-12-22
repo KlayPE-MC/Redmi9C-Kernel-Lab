@@ -1,8 +1,8 @@
-name: Build Angelica R1
+name: Build Angelica R2 BakaSU
 
 on:
   push:
-    branches: [main]
+    branches: [r2-bakasu]
     paths:
       - '.github/workflows/build-kernel.yml'
       - 'scripts/**'
@@ -17,6 +17,7 @@ concurrency:
 
 env:
   NIIGO_SHA: 52de439978b96dbbd4e7b7d97ad9aef0c1822918
+  BAKASU_SHA: fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd
   AOSP_TAG: android-mainline-11.0.0_r16
 
 jobs:
@@ -43,9 +44,22 @@ jobs:
           git -C kernel config user.email 'kernel-lab@users.noreply.github.com'
           python3 scripts/apply_r1.py kernel
           mkdir -p dist
-          git -C kernel log -6 --oneline | tee dist/source-commits.txt
+          git -C kernel log -6 --oneline | tee dist/r1-source-commits.txt
           git -C kernel diff "$NIIGO_SHA"..HEAD --check
           git -C kernel diff "$NIIGO_SHA"..HEAD > dist/r1-source.patch
+
+      - name: Integrate pinned BakaSU on top of every R1 change
+        run: |
+          git clone --single-branch --branch main https://github.com/Baka-SU/BakaSU.git kernel/KernelSU
+          git -C kernel/KernelSU checkout --detach "$BAKASU_SHA"
+          test "$(git -C kernel/KernelSU rev-parse HEAD)" = "$BAKASU_SHA"
+          r1=$(git -C kernel rev-parse HEAD)
+          python3 scripts/apply_r2_bakasu.py kernel
+          git -C kernel diff "$r1"..HEAD --check
+          git -C kernel diff "$r1"..HEAD > dist/r2-bakasu-source.patch
+          git -C kernel log -9 --oneline | tee dist/source-commits.txt
+          git -C kernel/KernelSU log -1 --format='%H %s' > dist/bakasu-source.txt
+          git -C kernel/KernelSU rev-list --count HEAD >> dist/bakasu-source.txt
 
       - name: Restore compiler cache
         id: toolchain-cache
@@ -99,11 +113,11 @@ jobs:
           export KBUILD_BUILD_USER=KlayPE KBUILD_BUILD_HOST=GitHubActions
           make "${flags[@]}" blossom_defconfig 2>&1 | tee ../dist/configure.log
           cp out/.config ../dist/kernel.config
-          for symbol in CONFIG_MEMCG CONFIG_MEMCG_SWAP CONFIG_PSI CONFIG_LRU_GEN CONFIG_LRU_GEN_ENABLED CONFIG_VM_EVENT_COUNTERS CONFIG_ZRAM CONFIG_CRYPTO_LZ4 CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_MQ_IOSCHED_DEADLINE CONFIG_SECURITY_SELINUX; do
+          for symbol in CONFIG_MEMCG CONFIG_MEMCG_SWAP CONFIG_PSI CONFIG_LRU_GEN CONFIG_LRU_GEN_ENABLED CONFIG_VM_EVENT_COUNTERS CONFIG_ZRAM CONFIG_CRYPTO_LZ4 CONFIG_CPU_FREQ_GOV_SCHEDUTIL CONFIG_MQ_IOSCHED_DEADLINE CONFIG_SECURITY_SELINUX CONFIG_KSU CONFIG_KSU_MANUAL_HOOK CONFIG_KALLSYMS_ALL CONFIG_LTO_CLANG; do
             grep -qx "$symbol=y" out/.config || { echo "Missing required $symbol"; exit 1; }
           done
-          if grep -Eq '^CONFIG_(KSU|KERNELSU|SUKISU|BAKASU)=y' out/.config; then
-            echo 'Unexpected in-kernel root implementation; Magisk-only project'; exit 1
+          if grep -Eq '^CONFIG_(KSU_SUSFS|KSU_TRACEPOINT_HOOK|KSU_MULTI_MANAGER_SUPPORT|KSU_DISABLE_MANAGER|KSU_DISABLE_POLICY|KSU_DEBUG)=y' out/.config; then
+            echo 'Unexpected additional BakaSU feature'; exit 1
           fi
           make -j"$(nproc)" "${flags[@]}" Image.gz dtbs 2>&1 | tee ../dist/build.log
           if grep -qx 'CONFIG_MODULES=y' out/.config; then
@@ -127,7 +141,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: angelica-perf-r1-${{ github.run_attempt }}
+          name: angelica-perf-r2-bakasu-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: warn
           retention-days: 14

@@ -1,5 +1,11 @@
 # Redmi 9C Kernel Lab — Angelica Performance R1
 
+## R2 BakaSU branch
+
+The `r2-bakasu` branch builds the **entire R1 series first**, then integrates [BakaSU](https://github.com/Baka-SU/BakaSU/tree/fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd) at a pinned revision using its [official non-GKI manual hooks](https://bakasu.org/guide/manual-integrate). The original R1 branch and artifacts remain unchanged. BakaSU is built in (not LKM); no SuSFS, alternate manager support, debug mode or other kernel root provider is enabled. The root driver retains per-app permission profiles and manager verification.
+
+The `__do_execve_file()` hook respects filename lifetime and excludes file-backed exec, and both success/error paths call the post hook before releasing the filename. Two dormant legacy `CONFIG_KSU` SELinux exception blocks from the Niigo base are removed to retain the R1 security behavior rather than activate them unintentionally. CPU/GPU DVFS, memory, I/O and LTO changes from R1 are retained without modification. The build logs explicitly check all required R1 options and the selected BakaSU configuration. When packaging R2, use the verified **clean unrooted R1 ramdisk**, not the Magisk-patched one; no additional Magisk or APatch should be installed. Device boot and BakaSU manager access are still unverified until testing.
+
 Android 14, Blossom OSS/R vendor, MT6765G. A reproducible kernel-only experiment based on [Niigo 4.19.325](https://github.com/jonjeexe/niigo_kernel_xiaomi_blossom/tree/52de439978b96dbbd4e7b7d97ad9aef0c1822918). The current Yaoyoro stock kernel is a different 4.19.127 binary; this build is not a claim of runtime compatibility. Tested hardware OPPs and thermal/PPM protections are not changed.
 
 ## Changes implemented
