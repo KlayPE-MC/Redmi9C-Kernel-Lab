@@ -1,8 +1,8 @@
-name: Build Angelica R2 BakaSU
+name: Build Angelica R3 Extreme
 
 on:
   push:
-    branches: [r2-bakasu]
+    branches: [r3-extreme]
     paths:
       - '.github/workflows/build-kernel.yml'
       - 'scripts/**'
@@ -60,6 +60,14 @@ jobs:
           git -C kernel log -9 --oneline | tee dist/source-commits.txt
           git -C kernel/KernelSU log -1 --format='%H %s' > dist/bakasu-source.txt
           git -C kernel/KernelSU rev-list --count HEAD >> dist/bakasu-source.txt
+
+      - name: Apply R3 Extreme latency series
+        run: |
+          r2=$(git -C kernel rev-parse HEAD)
+          python3 scripts/apply_r3.py kernel
+          git -C kernel diff "$r2"..HEAD --check
+          git -C kernel diff "$r2"..HEAD > dist/r3-source.patch
+          git -C kernel log -15 --oneline > dist/source-commits.txt
 
       - name: Restore compiler cache
         id: toolchain-cache
@@ -141,7 +149,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: angelica-perf-r2-bakasu-${{ github.run_attempt }}
+          name: angelica-perf-r3-extreme-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: warn
           retention-days: 14

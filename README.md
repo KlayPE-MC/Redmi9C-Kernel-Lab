@@ -1,5 +1,19 @@
 # Redmi 9C Kernel Lab — Angelica Performance R1
 
+## R3 Extreme (experimental)
+
+R3 applies every R1 and R2 commit first. `scripts/apply_r3.py` then creates five separate, exact-match commits against the pinned source. The build publishes `r3-source.patch` and the full commit history. Hardware OPP tables, regulators, PPM, thermal callbacks, SELinux, BakaSU configuration and device-tree/partition layout are unchanged.
+
+| Source | R3 policy | Trade-off |
+|---|---|---|
+| `kernel/sched/cpufreq_schedutil.c` | continuous 25% headroom within policy maximum; down-transition delay at least 8 ms, driver up-delay retained | faster burst response, higher active power |
+| `drivers/gpu/mediatek/ged/src/ged_dvfs.c` | fallback reacts to instantaneous 80% load before smoothed utilization; two OPP steps, existing index/thermal clamps; per-sample log gated by existing trace flag | more GPU residency; fewer routine diagnostic lines |
+| `mm/swap.c`, `mm/vmscan.c` | two-page maximum default swap readahead on <=2 GiB; swappiness 100 | less decompression/read amplification; can increase swap pressure |
+| `mm/page-writeback.c` | background dirty threshold 5%, foreground 15% | shorter write bursts, potentially more frequent writeback |
+| `block/mq-deadline.c` | read expiry HZ/8 and batch 4; write starvation/expiry unchanged | prioritizes reads; may reduce sequential throughput |
+
+Defaults can be overridden by Android init or vendor policy. Validate the actual runtime governor, swap and I/O settings rather than inferring them from compilation. Compare three cold-process TikTok launches, PSI memory/I/O, swap-in/out, frame stats and CPU/GPU/battery temperatures to R2 at similar uptime. Stop the benchmark at 45°C battery temperature; leave all existing hardware-specific thermal protections intact. R3 has not been boot-tested. Retain the verified R2 boot for recovery; do not reuse the R1 Magisk ramdisk.
+
 ## R2 BakaSU branch
 
 The `r2-bakasu` branch builds the **entire R1 series first**, then integrates [BakaSU](https://github.com/Baka-SU/BakaSU/tree/fa2d5e6d9b12ad1afea5e3c36463aca3ef6b42cd) at a pinned revision using its [official non-GKI manual hooks](https://bakasu.org/guide/manual-integrate). The original R1 branch and artifacts remain unchanged. BakaSU is built in (not LKM); no SuSFS, alternate manager support, debug mode or other kernel root provider is enabled. The root driver retains per-app permission profiles and manager verification.
